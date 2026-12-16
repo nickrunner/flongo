@@ -8,6 +8,7 @@ describe("Package Exports", () => {
     expect(flongo.FlongoCollection).toBeDefined();
     expect(flongo.FlongoQuery).toBeDefined();
     expect(flongo.FlongoQueryBuilder).toBeDefined();
+    expect(flongo.EARTH_RADIUS_METERS).toBe(6_378_100);
 
     // Configuration
     expect(flongo.initializeFlongo).toBeDefined();

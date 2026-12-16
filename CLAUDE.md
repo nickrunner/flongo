@@ -61,7 +61,7 @@ const query = new FlongoQuery()
 - **Arrays**: `in()`, `notIn()`, `arrContainsAny()`, `arrContainsAll()`
 - **Strings**: `startsWith()`, `endsWith()`, `strContains()`
 - **Ranges**: `inRange(field, min, max)` - automatically merges $gte and $lte
-- **Geospatial**: `geoWithin(bounds)`, `inRadius(center, radius)`
+- **Geospatial**: `geoWithin(bounds)`, `geoWithinRadius(center, radiusMeters)` (preferred distance filter), `near(center, maxMeters)`, `inRadius(key, center, radius)` (legacy geohash)
 - **Logical**: `or(subQuery)`, `andQuery(subQuery)`
 
 ### FlongoCollection - CRUD Operations

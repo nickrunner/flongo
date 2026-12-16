@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { ObjectId } from "mongodb";
-import { FlongoQuery, FlongoQueryBuilder } from "../flongoQuery";
+import { EARTH_RADIUS_METERS, FlongoQuery, FlongoQueryBuilder } from "../flongoQuery";
 import { SortDirection, Logic } from "../types";
 
 describe("FlongoQuery", () => {
@@ -260,6 +260,156 @@ describe("FlongoQuery", () => {
     it("should remove expression when geoWithin gets no bounds", () => {
       const built = query.where("location").geoWithin().build();
       expect(built).toEqual({});
+    });
+
+    describe("geoWithinRadius", () => {
+      const center = { latitude: 42.96, longitude: -85.67 };
+      const rect = {
+        ne: { latitude: 43, longitude: -85.6 },
+        sw: { latitude: 42.9, longitude: -85.7 }
+      };
+      const rectGeoWithin = {
+        $geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [-85.6, 43],
+              [-85.6, 42.9],
+              [-85.7, 42.9],
+              [-85.7, 43],
+              [-85.6, 43]
+            ]
+          ]
+        }
+      };
+
+      it("uses MongoDB's earth radius (6378.1 km)", () => {
+        expect(EARTH_RADIUS_METERS).toBe(6_378_100);
+      });
+
+      it("builds $centerSphere with [lng, lat] and the radius in radians", () => {
+        const built = query.where("location").geoWithinRadius(center, 16_093.44).build();
+        expect(built).toEqual({
+          location: {
+            $geoWithin: { $centerSphere: [[-85.67, 42.96], 16_093.44 / EARTH_RADIUS_METERS] }
+          }
+        });
+        const radians = (built as any).location.$geoWithin.$centerSphere[1];
+        expect(radians * 6378.1).toBeCloseTo(16.09344, 10); // km
+      });
+
+      it("chains with other conditions", () => {
+        const built = query
+          .where("location").geoWithinRadius(center, 1000)
+          .and("status").eq("active")
+          .build();
+        expect(built).toEqual({
+          location: { $geoWithin: { $centerSphere: [[-85.67, 42.96], 1000 / EARTH_RADIUS_METERS] } },
+          status: { $eq: "active" }
+        });
+      });
+
+      it("drops the clause when center or radius is undefined", () => {
+        expect(query.where("location").geoWithinRadius().build()).toEqual({});
+        expect(new FlongoQuery().where("location").geoWithinRadius(center).build()).toEqual({});
+        expect(
+          new FlongoQuery().where("location").geoWithinRadius(undefined, 1000).build()
+        ).toEqual({});
+        expect(
+          new FlongoQuery()
+            .where("location").geoWithinRadius(undefined, undefined)
+            .and("status").eq("active")
+            .build()
+        ).toEqual({ status: { $eq: "active" } });
+      });
+
+      it.each([0, -1, NaN, Infinity, -Infinity])("throws on radius %s", (radius) => {
+        expect(() => query.where("location").geoWithinRadius(center, radius)).toThrow(
+          /radiusMeters must be a finite number greater than 0/
+        );
+      });
+
+      it.each([90.01, -90.01, NaN])("throws on latitude %s", (latitude) => {
+        expect(() =>
+          query.where("location").geoWithinRadius({ latitude, longitude: 0 }, 1000)
+        ).toThrow(/latitude must be between -90 and 90/);
+      });
+
+      it.each([180.01, -180.01, Infinity])("throws on longitude %s", (longitude) => {
+        expect(() =>
+          query.where("location").geoWithinRadius({ latitude: 0, longitude }, 1000)
+        ).toThrow(/longitude must be between -180 and 180/);
+      });
+
+      it("accepts the boundary coordinates", () => {
+        expect(() =>
+          new FlongoQuery().where("l").geoWithinRadius({ latitude: 90, longitude: -180 }, 1)
+        ).not.toThrow();
+        expect(() =>
+          new FlongoQuery().where("l").geoWithinRadius({ latitude: -90, longitude: 180 }, 1)
+        ).not.toThrow();
+      });
+
+      it("ANDs a rectangle and a circle on the same field instead of overwriting", () => {
+        const built = query
+          .where("location").geoWithin(rect)
+          .and("location").geoWithinRadius(center, 1000)
+          .build();
+        expect(built).toEqual({
+          location: { $geoWithin: rectGeoWithin },
+          $and: [
+            {
+              location: {
+                $geoWithin: { $centerSphere: [[-85.67, 42.96], 1000 / EARTH_RADIUS_METERS] }
+              }
+            }
+          ]
+        });
+      });
+
+      it("keeps andQuery sub-queries alongside stacked same-field clauses", () => {
+        const built = query
+          .where("location").geoWithinRadius(center, 1000)
+          .and("location").geoWithin(rect)
+          .andQuery(new FlongoQuery().where("status").eq("active"))
+          .build();
+        expect(built).toEqual({
+          location: {
+            $geoWithin: { $centerSphere: [[-85.67, 42.96], 1000 / EARTH_RADIUS_METERS] }
+          },
+          $and: [{ location: { $geoWithin: rectGeoWithin } }, { status: { $eq: "active" } }]
+        });
+      });
+
+      it("still merges different operators on the same field", () => {
+        const built = query
+          .where("location").geoWithinRadius(center, 1000)
+          .and("location").set("$exists", true)
+          .build();
+        expect(built).toEqual({
+          location: {
+            $geoWithin: { $centerSphere: [[-85.67, 42.96], 1000 / EARTH_RADIUS_METERS] },
+            $exists: true
+          }
+        });
+      });
+
+      it("works inside or() sub-queries", () => {
+        const built = query
+          .or(new FlongoQuery().where("location").geoWithinRadius(center, 1000))
+          .or(new FlongoQuery().where("remote").eq(true))
+          .build();
+        expect(built).toEqual({
+          $or: [
+            {
+              location: {
+                $geoWithin: { $centerSphere: [[-85.67, 42.96], 1000 / EARTH_RADIUS_METERS] }
+              }
+            },
+            { remote: { $eq: true } }
+          ]
+        });
+      });
     });
 
     it("should handle near query", () => {

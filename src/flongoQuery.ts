@@ -14,6 +14,21 @@ import { geohashQueryBounds } from "geofire-common";
 import { Document, Filter, FindOptions, ObjectId } from "mongodb";
 
 /**
+ * Earth's equatorial radius in meters, the value MongoDB's docs use to convert
+ * distances to radians for `$centerSphere` (6378.1 km). Used by
+ * {@link FlongoQuery.geoWithinRadius}; exported so callers convert other units
+ * (e.g. miles → meters) against the same model of the earth.
+ */
+export const EARTH_RADIUS_METERS = 6_378_100;
+
+/**
+ * Operators whose repeats on the same field must all hold. A second clause with
+ * one of these on a field that already has it is ANDed in rather than merged,
+ * because merging the operator maps would let the second overwrite the first.
+ */
+const STACKABLE_FIELD_OPERATORS = new Set(["$geoWithin"]);
+
+/**
  * FlongoQuery provides a fluent, chainable interface for building MongoDB queries
  * similar to Firestore's query API. It allows developers to construct complex queries
  * using method chaining rather than building MongoDB filter objects manually.
@@ -359,9 +374,19 @@ export class FlongoQuery implements ICollectionQuery {
   // ===========================================
 
   /**
-   * Performs geospatial radius search using geohash bounds
-   * This method uses the geofire-common library to generate geohash query bounds
-   * and creates OR queries for each bound to efficiently search within a radius
+   * Firestore-era radius search over a **geohash string field**.
+   *
+   * Uses geofire-common to compute geohash prefix ranges covering the circle and
+   * ORs one range query per prefix. Caveats:
+   * - **Approximate**: the ranges cover a superset of the circle, so points
+   *   outside the radius (near its edge) can match.
+   * - **Overrides the sort**: calls `orderBy(key)`, wiping any sort set earlier.
+   * - Needs a geohash field (with an ordinary index), not a GeoJSON field with a
+   *   2dsphere index, and occupies the query's `$or`.
+   *
+   * To filter by distance on a GeoJSON field, use
+   * {@link FlongoQuery.geoWithinRadius} instead.
+   *
    * @param key - Field containing geohash data
    * @param center - Center point coordinates
    * @param radius - Search radius in meters
@@ -383,7 +408,12 @@ export class FlongoQuery implements ICollectionQuery {
 
   /**
    * Performs geospatial query within rectangular bounds
-   * Creates a GeoJSON polygon from the provided bounds
+   * Creates a GeoJSON polygon from the provided bounds.
+   *
+   * Can be combined with {@link FlongoQuery.geoWithinRadius} (or another
+   * `geoWithin`) on the same field: the clauses are ANDed, so documents must
+   * satisfy all of them.
+   *
    * @param bounds - Rectangular bounds with northeast and southwest corners
    * @returns This query instance for chaining
    */
@@ -415,9 +445,17 @@ export class FlongoQuery implements ICollectionQuery {
   }
 
   /**
-   * Performs a proximity query using MongoDB's $near operator
-   * Requires a 2dsphere index on the target field
-   * Results are automatically sorted by distance (nearest first)
+   * Performs a proximity query using MongoDB's `$near` operator.
+   * Requires a 2dsphere index on the target field.
+   *
+   * Caveats:
+   * - **Sorts by distance** (nearest first); MongoDB ignores any other sort you set.
+   * - **Can't be counted**: `countDocuments` (and so `count()`) rejects `$near`.
+   * - **Can't be used inside `$or`** (`or()` sub-queries).
+   *
+   * To filter by distance without those restrictions, use
+   * {@link FlongoQuery.geoWithinRadius}.
+   *
    * @param center - Center point coordinates
    * @param maxDistanceMeters - Maximum distance in meters
    * @returns This query instance for chaining
@@ -431,6 +469,59 @@ export class FlongoQuery implements ICollectionQuery {
       $maxDistance: maxDistanceMeters
     });
     return this;
+  }
+
+  /**
+   * Filters to documents whose GeoJSON field lies within `radiusMeters` of
+   * `center`, using `$geoWithin` with `$centerSphere` (spherical geometry).
+   *
+   * Unlike {@link FlongoQuery.near} it is a pure filter: it keeps the caller's
+   * sort, works in `count()`, and can be used inside `or()`. Unlike
+   * {@link FlongoQuery.inRadius} it is exact and uses a 2dsphere index
+   * (recommended, though `$geoWithin` works without one).
+   *
+   * If `center` or `radiusMeters` is undefined the clause is dropped, like
+   * `geoWithin()` with no bounds, so optional filters chain cleanly. Combined
+   * with `geoWithin(bounds)` on the same field, both must hold.
+   *
+   * @example
+   * ```typescript
+   * query.where("location").geoWithinRadius({ latitude: 42.96, longitude: -85.67 }, 25 * 1609.344);
+   * // { location: { $geoWithin: { $centerSphere: [[-85.67, 42.96], 40233.6 / EARTH_RADIUS_METERS] } } }
+   * ```
+   *
+   * @param center - Center point coordinates
+   * @param radiusMeters - Radius in meters (finite, > 0)
+   * @returns This query instance for chaining
+   * @throws Error if the radius is not a finite positive number or the center is
+   *   out of range (latitude outside ±90, longitude outside ±180)
+   */
+  public geoWithinRadius(center?: Coordinates, radiusMeters?: number): FlongoQuery {
+    if (center === undefined || center === null || radiusMeters === undefined || radiusMeters === null) {
+      this.expressions.pop();
+      return this;
+    }
+    if (typeof radiusMeters !== "number" || !Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+      throw new Error(
+        `geoWithinRadius: radiusMeters must be a finite number greater than 0 (got ${radiusMeters})`
+      );
+    }
+    const { latitude, longitude } = center;
+    if (typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+      throw new Error(`geoWithinRadius: latitude must be between -90 and 90 (got ${latitude})`);
+    }
+    if (
+      typeof longitude !== "number" ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      throw new Error(`geoWithinRadius: longitude must be between -180 and 180 (got ${longitude})`);
+    }
+    return this.set("$geoWithin", {
+      // MongoDB requires [longitude, latitude]; the radius is in radians
+      $centerSphere: [[longitude, latitude], radiusMeters / EARTH_RADIUS_METERS]
+    });
   }
 
   // ===========================================
@@ -625,6 +716,9 @@ export class FlongoQuery implements ICollectionQuery {
    */
   public build<T>(): Filter<T> {
     let mongodbQuery: any = {};
+    // Same-field clauses that can't be merged into the field's operator map
+    // (see STACKABLE_FIELD_OPERATORS); emitted as extra `$and` entries.
+    const stackedClauses: any[] = [];
 
     try {
       // Process main expressions
@@ -672,6 +766,15 @@ export class FlongoQuery implements ICollectionQuery {
             typeof fieldValue === "object" &&
             !(fieldValue instanceof ObjectId)
           ) {
+            if (
+              expression.op &&
+              STACKABLE_FIELD_OPERATORS.has(expression.op) &&
+              expression.op in mongodbQuery[expression.key]
+            ) {
+              // e.g. a rectangle and a circle $geoWithin on one field: both must hold
+              stackedClauses.push({ [expression.key]: fieldValue });
+              continue;
+            }
             mongodbQuery[expression.key] = { ...mongodbQuery[expression.key], ...fieldValue };
           } else {
             mongodbQuery[expression.key] = fieldValue;
@@ -687,9 +790,9 @@ export class FlongoQuery implements ICollectionQuery {
         }
       }
 
-      // Add AND sub-queries
-      if (this.andQueries.length > 0) {
-        mongodbQuery["$and"] = [];
+      // Add AND sub-queries (after any stacked same-field clauses)
+      if (stackedClauses.length > 0 || this.andQueries.length > 0) {
+        mongodbQuery["$and"] = [...stackedClauses];
         for (const query of this.andQueries) {
           mongodbQuery["$and"].push(query.build());
         }

@@ -1,7 +1,7 @@
 // Main exports for flongo package
 
 export { FlongoCollection, FlongoCollectionOptions } from "./flongoCollection";
-export { FlongoQuery, FlongoQueryBuilder } from "./flongoQuery";
+export { FlongoQuery, FlongoQueryBuilder, EARTH_RADIUS_METERS } from "./flongoQuery";
 export { initializeFlongo, connectFlongo, FlongoConfig, flongoClient, flongoDb } from "./flongo";
 export { Error404, Error400 } from "./errors";
 

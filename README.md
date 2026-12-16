@@ -97,7 +97,13 @@ query.where('location').geoWithin({
   sw: { latitude: 40.7489, longitude: -73.9441 }
 });
 
-// Radius search
+// Radius filter on a GeoJSON field (2dsphere index recommended). Meters; keeps your
+// sort, works with count(), and ANDs with a geoWithin rectangle on the same field.
+query.where('location').geoWithinRadius({ latitude: 40.7589, longitude: -73.9851 }, 1000);
+// Other units: convert against the exported EARTH_RADIUS_METERS-based model
+query.where('location').geoWithinRadius(center, 25 * 1609.344); // 25 miles
+
+// Legacy geohash radius search (approximate; overrides sort via orderBy)
 query.inRadius('location', { latitude: 40.7589, longitude: -73.9851 }, 1000);
 
 // Sorting and pagination
