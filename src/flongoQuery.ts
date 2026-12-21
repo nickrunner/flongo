@@ -735,9 +735,14 @@ export class FlongoQuery implements ICollectionQuery {
               fieldValue = {
                 [expression.op ?? "$in"]: expression.val.map((element) => new ObjectId(element))
               };
-            } else {
-              // Single ID: {_id: ObjectId(...)}
+            } else if (!expression.op || expression.op === "$eq") {
+              // Single ID equality: {_id: ObjectId(...)}
               fieldValue = new ObjectId(expression.val);
+            } else {
+              // Single ID with a non-equality operator keeps the operator:
+              // {_id: {$ne: ObjectId(...)}}, {_id: {$gt: ObjectId(...)}}, ...
+              // (it used to collapse to a bare ObjectId, i.e. equality).
+              fieldValue = { [expression.op]: new ObjectId(expression.val) };
             }
           } else if (!expression.op) {
             // Direct value assignment for simple equality (arrContains)
