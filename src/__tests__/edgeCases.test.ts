@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { ObjectId } from 'mongodb';
 import { FlongoQuery } from '../flongoQuery';
 import { FlongoCollection } from '../flongoCollection';
 import { SortDirection } from '../types';
@@ -94,6 +95,35 @@ describe('Edge Cases and Error Scenarios', () => {
       const built = query.where('_id').eq('123456789012345678901234').build();
       
       expect(built._id?.toString()).toBe('123456789012345678901234');
+    });
+
+    it('should keep the operator for a single-value _id neq', () => {
+      const id = '507f1f77bcf86cd799439011';
+      const built: any = new FlongoQuery().where('_id').neq(id).build();
+
+      expect(built).toEqual({ _id: { $ne: new ObjectId(id) } });
+      expect(built._id.$ne).toBeInstanceOf(ObjectId);
+    });
+
+    it.each([
+      ['gt', '$gt'],
+      ['gtEq', '$gte'],
+      ['lt', '$lt'],
+      ['ltEq', '$lte']
+    ] as const)('should keep the operator for a single-value _id %s', (method, op) => {
+      const id = '507f1f77bcf86cd799439011';
+      const built: any = new FlongoQuery().where('_id')[method](id).build();
+
+      expect(built).toEqual({ _id: { [op]: new ObjectId(id) } });
+      expect(built._id[op]).toBeInstanceOf(ObjectId);
+    });
+
+    it('should merge single-value _id operators into one range', () => {
+      const lo = '507f1f77bcf86cd799439011';
+      const hi = '507f1f77bcf86cd799439099';
+      const built: any = new FlongoQuery().where('_id').gt(lo).and('_id').lt(hi).build();
+
+      expect(built).toEqual({ _id: { $gt: new ObjectId(lo), $lt: new ObjectId(hi) } });
     });
 
     it('should handle geospatial queries with extreme coordinates', () => {
